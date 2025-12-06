@@ -1,142 +1,151 @@
 import json
 import os
 import sys
-import time
-import requests
 from typing import List, Dict, Any
-from pathlib import Path
 from dotenv import load_dotenv
 from openai import OpenAI
 
 # Load environment variables from .env file
 load_dotenv()
 
-# Add src to path to import tools
+# Add src to path to import modules
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from tools import list_tables_in_directory, get_schema, query_parquet_files
+# Import tools and prompt from existing modules
+from mcp_server import TOOLS, execute_tool
 from prompt.system_prompt import get_system_prompt
+
 
 class RCAAgent:
     def __init__(self, data_dir: str = "data"):
         self.data_dir = data_dir
-        self.history: List[Dict[str, str]] = []
+        self.messages: List[Dict[str, Any]] = []
 
-    def execute_tool(self, tool_name: str, tool_args: Dict[str, Any]) -> str:
-        """Execute a tool call against the MCP server."""
-        mcp_server_url = os.getenv("MCP_SERVER_URL")
-        if not mcp_server_url:
-             return "Error: MCP_SERVER_URL not set."
-        
-        # Remove trailing slash if present
-        mcp_server_url = mcp_server_url.rstrip("/")
-        
-        try:
-            print(f"[Agent] Executing tool: {tool_name} with args: {tool_args}")
-            if tool_name == "search":
-                response = requests.post(f"{mcp_server_url}/mcp/search", json=tool_args)
-                response.raise_for_status()
-                data = response.json()
-                # Extract text content from MCP response
-                if "content" in data and isinstance(data["content"], list):
-                    return data["content"][0]["text"]
-                return json.dumps(data)
-            elif tool_name == "fetch":
-                response = requests.post(f"{mcp_server_url}/mcp/fetch", json=tool_args)
-                response.raise_for_status()
-                data = response.json()
-                if "content" in data and isinstance(data["content"], list):
-                    return data["content"][0]["text"]
-                return json.dumps(data)
-            else:
-                return f"Error: Unknown tool {tool_name}"
-        except Exception as e:
-            return f"Error executing tool {tool_name}: {e}"
-
-    def call_llm_api(self, prompt: str) -> str:
+    def call_llm_api(self) -> str:
         """
-        Call OpenAI Responses API for Deep Research with MCP.
+        Call OpenRouter API with Kimi K2 model for deep research with tool calling.
+        Uses agentic loop to handle multiple tool calls.
         """
-        print("\n[System] Calling OpenAI Responses API (o3-deep-research)...")
+        print("\n[System] Calling OpenRouter API (Kimi K2)...")
         
-        # Use standard OpenAI API Key
-        api_key = os.getenv("OPENAI_API_KEY") or os.getenv("DEEPRESEARCH_API_KEY")
-        mcp_server_url = os.getenv("MCP_SERVER_URL")
+        # Use OpenRouter API Key
+        api_key = os.getenv("OPENROUTER_API_KEY")
+        model = os.getenv("KIMI_MODEL", "moonshotai/kimi-k2")
         
         if not api_key:
-            raise ValueError("Please set OPENAI_API_KEY in .env")
-        if not mcp_server_url:
-            raise ValueError("Please set MCP_SERVER_URL in .env")
-            
-        # Remove trailing slash
-        mcp_server_url = mcp_server_url.rstrip("/")
+            raise ValueError("Please set OPENROUTER_API_KEY in .env")
             
         client = OpenAI(
+            base_url="https://openrouter.ai/api/v1",
             api_key=api_key,
-            timeout=3600
+            timeout=600
         )
         
-        try:
-            # The Responses API uses a different structure
-            # We pass the MCP server configuration directly
-            response = client.responses.create(
-                model="o3-deep-research",
-                input=prompt,
-                tools=[
-                    {
-                        "type": "mcp",
-                        "server_label": "rca_data_server",
-                        "server_url": mcp_server_url,
-                        "allowed_tools": ["search", "fetch"],
-                        "require_approval": "never"
+        max_iterations = 50  # Kimi can handle many iterations
+        iteration = 0
+        
+        while iteration < max_iterations:
+            iteration += 1
+            print(f"\n[System] Iteration {iteration}...")
+            
+            try:
+                response = client.chat.completions.create(
+                    model=model,
+                    messages=self.messages,
+                    tools=TOOLS,
+                    tool_choice="auto",
+                    max_tokens=16384,
+                    extra_headers={
+                        "HTTP-Referer": "https://github.com/rca-agent",
+                        "X-Title": "RCA Agent"
                     }
-                ]
-            )
-            return response.output_text
-        except Exception as e:
-            raise Exception(f"API Call failed: {e}")
+                )
+                
+                assistant_message = response.choices[0].message
+                
+                # Add assistant message to history
+                msg_dict = {"role": "assistant", "content": assistant_message.content or ""}
+                if assistant_message.tool_calls:
+                    msg_dict["tool_calls"] = [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.function.name,
+                                "arguments": tc.function.arguments
+                            }
+                        }
+                        for tc in assistant_message.tool_calls
+                    ]
+                self.messages.append(msg_dict)
+                
+                # Check if there are tool calls
+                if assistant_message.tool_calls:
+                    print(f"[System] Model requested {len(assistant_message.tool_calls)} tool call(s)")
+                    
+                    for tool_call in assistant_message.tool_calls:
+                        tool_name = tool_call.function.name
+                        try:
+                            tool_args = json.loads(tool_call.function.arguments)
+                        except json.JSONDecodeError:
+                            tool_args = {}
+                        
+                        # Execute the tool (imported from mcp_server)
+                        tool_result = execute_tool(tool_name, tool_args)
+                        print(f"[Agent] Tool {tool_name} result length: {len(tool_result)} chars")
+                        
+                        # Add tool result to messages
+                        self.messages.append({
+                            "role": "tool",
+                            "tool_call_id": tool_call.id,
+                            "content": tool_result
+                        })
+                else:
+                    # No tool calls, we have the final response
+                    print("[System] No more tool calls, returning final response")
+                    return assistant_message.content or ""
+                    
+            except Exception as e:
+                print(f"[Error] API call failed: {e}")
+                raise Exception(f"API Call failed: {e}")
+        
+        # If we hit max iterations, return the last content
+        print(f"[Warning] Reached max iterations ({max_iterations})")
+        return self.messages[-1].get("content", "Max iterations reached without final response.")
 
-    def save_history(self, output_path: str = "experiments/openai/output.json"):
+    def save_history(self, output_path: str = "experiments/kimi/output.json"):
         """Save the conversation history to a JSON file."""
         try:
             # Ensure directory exists
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
             
             with open(output_path, 'w', encoding='utf-8') as f:
-                json.dump(self.history, f, ensure_ascii=False, indent=2)
+                json.dump(self.messages, f, ensure_ascii=False, indent=2)
             print(f"\n[System] History saved to {output_path}")
         except Exception as e:
             print(f"\n[System] Error saving history: {e}")
 
     def run(self):
-        print("Starting RCA Agent with Deep Research (MCP Mode)...")
-        print("IMPORTANT: Ensure your MCP server is running and exposed via a public URL.")
-        print("Set MCP_SERVER_URL in your .env file.")
+        print("Starting RCA Agent with Kimi K2 (OpenRouter)...")
+        print("Using local tool execution for parquet data analysis.")
         
-        # Initial System Prompt
+        # Get system prompt from yaml file
         system_prompt = get_system_prompt()
         
-        full_input = f"""
-{system_prompt}
-
-Note on Data Access:
-You have access to a local data server via the 'mcp' tool.
-- To search for tables, use the 'search' tool with keywords.
-- To get table schema and sample data, use the 'fetch' tool with the table filename.
-- **To execute SQL queries**, use the 'search' tool with a valid SQL SELECT statement (e.g., "SELECT * FROM 'table.parquet' LIMIT 5"). The server will detect the SQL syntax and execute it.
-
-Please conduct a deep research analysis on the above problem using the available data tools.
-"""
-        self.history.append({"role": "user", "content": full_input})
+        # Initialize messages with system and user prompt
+        self.messages = [
+            {"role": "system", "content": "You are an expert Root Cause Analysis (RCA) agent. You analyze data systematically using available tools to identify root causes of issues. Think step by step and use tools iteratively to explore and understand the data before drawing conclusions."},
+            {"role": "user", "content": system_prompt}
+        ]
         
         try:
-            # Call Deep Research (single step)
-            response = self.call_llm_api(full_input)
+            # Call Kimi K2 with agentic loop
+            response = self.call_llm_api()
             
-            print("\nAnalysis Complete.")
+            print("\n" + "="*80)
+            print("Analysis Complete.")
+            print("="*80)
             print(response)
-            
-            self.history.append({"role": "assistant", "content": response})
             
         except Exception as e:
             print(f"Error: {e}")

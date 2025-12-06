@@ -1,4 +1,4 @@
-name: openai_test
+name: kimi_test
 channels:
   - defaults
 dependencies:
@@ -21,3 +21,4 @@ dependencies:
     - pyyaml
     - pandas
     - numpy
+    - taskweaver

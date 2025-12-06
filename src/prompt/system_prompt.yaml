@@ -14,13 +14,13 @@ task_description: |
   **Analysis Workflow:**
 
   Step 1: Discover and Understand Data
-  - Use the `search` tool with query "all" to list available tables/files in the data directory.
-  - Use the `fetch` tool on specific filenames (e.g., `abnormal_logs.parquet`) to get their schema and sample data.
+  - Use the `list_parquet_tables` tool to list available tables/files in the data directory.
+  - Use the `get_parquet_schema` tool on specific files (e.g., `data/abnormal_logs.parquet`) to get their schema.
   - *CRITICAL NOTE: The timestamp column in these parquet files is named `time`. Do NOT use `start_time`, `timestamp`, or `date` unless you see them in the schema.*
 
   Step 2: Read Summary Hints (Mandatory)
-  - Use the `search` tool to execute a SQL query on `conclusion.parquet` (if available).
-  - **Query Example:** `SELECT * FROM 'conclusion.parquet'` (Note: Use the full filename in quotes as the table name).
+  - Use `query_parquet` to execute a SQL query on `conclusion.parquet` (if available).
+  - **Example:** query_parquet("data/conclusion.parquet", "SELECT * FROM conclusion")
 
   Step 3: Verify with Raw Data (Critical)
   - Do not trust the conclusion file blindly.
@@ -30,7 +30,7 @@ task_description: |
   - **Query Example:**
     ```sql
     SELECT service_name, level, COUNT(*) as count 
-    FROM 'abnormal_logs.parquet' 
+    FROM abnormal_logs 
     WHERE time >= TIMESTAMP '2025-07-23 14:10:23' 
       AND time <= TIMESTAMP '2025-07-23 14:14:23'
     GROUP BY service_name, level 
@@ -45,7 +45,7 @@ task_description: |
   - **Query Example:**
     ```sql
     SELECT service_name, level, COUNT(*) as error_count 
-    FROM 'normal_logs.parquet' 
+    FROM normal_logs 
     WHERE level IN ('ERROR', 'SEVERE', 'FATAL')
       AND time >= TIMESTAMP '2025-07-23 14:06:23' 
       AND time < TIMESTAMP '2025-07-23 14:10:23'
@@ -69,22 +69,31 @@ task_description: |
   Root cause service: ts-food-service
 
 tools_description: |
-  You have access to a local data server via the following MCP tools:
+  You have access to the following tools for analyzing local parquet data files:
 
-  1. search(query: str) -> str
-     - **To List Tables:** Pass "all" or a keyword to find relevant parquet files.
-     - **To Execute SQL:** Pass a valid SQL SELECT statement (e.g., "SELECT * FROM 'file.parquet' LIMIT 5").
-       - The server uses DuckDB.
-       - You MUST use the full filename (e.g., 'abnormal_logs.parquet') as the table name in your FROM clause, enclosed in single quotes.
-       - IMPORTANT: If a column name contains dots (e.g., `attr.status_code`), you MUST enclose it in double quotes (e.g., `"attr.status_code"`).
+  1. list_parquet_tables(directory: str = "data") -> str
+     - List all parquet files in the specified directory with metadata.
+     - Returns filename, path, row count, and column count for each file.
+     - Call this first to discover available data.
 
-  2. fetch(id: str) -> str
-     - Pass the filename (id) to get the schema and sample data (first 10 rows) of that file.
+  2. get_parquet_schema(parquet_file: str) -> str
+     - Get the schema (column names and types) of a parquet file.
+     - Returns column information and row count.
+     - Example: get_parquet_schema("data/abnormal_logs.parquet")
+
+  3. query_parquet(parquet_files: str, query: str) -> str
+     - Execute SQL queries on parquet files using DuckDB.
+     - The parquet files are registered as views using their base filename (without extension).
+     - parquet_files: Path to the parquet file(s). Can be comma-separated for multiple files.
+     - query: SQL query using the filename (without .parquet) as table name.
+     - Example: query_parquet("data/abnormal_logs.parquet", "SELECT * FROM abnormal_logs LIMIT 10")
+     - IMPORTANT: If a column name contains dots (e.g., `attr.status_code`), you MUST enclose it in double quotes (e.g., `"attr.status_code"`).
 
 protocol: |
   Protocol:
   1. Think step-by-step.
-  2. Use the `search` tool to explore data and run SQL queries.
-  3. Use the `fetch` tool to inspect file schemas.
-  4. If you have found the root cause, output the final answer in the format:
+  2. Use the `list_parquet_tables` tool first to discover available data files.
+  3. Use the `get_parquet_schema` tool to inspect file schemas and understand column names.
+  4. Use the `query_parquet` tool to execute SQL queries and analyze the data.
+  5. If you have found the root cause, output the final answer in the format:
      Root cause service: [service-name]

@@ -28,3 +28,4 @@ six
 tzdata
 urllib3
 wheel
+taskweaver
