@@ -113,8 +113,11 @@ class RCAAgent:
         print(f"[Warning] Reached max iterations ({max_iterations})")
         return self.messages[-1].get("content", "Max iterations reached without final response.")
 
-    def save_history(self, output_path: str = "experiments/kimi/output.json"):
+    def save_history(self, output_path: str = None):
         """Save the conversation history to a JSON file."""
+        if output_path is None:
+            output_path = os.getenv("OUTPUT_PATH", "experiments/kimi/output.json")
+            
         try:
             # Ensure directory exists
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
